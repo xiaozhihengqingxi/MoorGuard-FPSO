@@ -1,0 +1,25 @@
+/* ===== FN03 MG_Tension_FromFreq 振动频率法张力反演 =====
+输入端: P (一维功率谱, 来自"FFT功率谱和PSD.vi"), df (频率分辨率 Hz), flo fhi (搜索频带 Hz), mu (kg/m), Lv (m)
+输出端: fpk (基频 Hz, 高斯插值修正), pk (峰值), TB (kN)
+原理: f1 = sqrt(T/mu)/(2L)  =>  T = 4*mu*L^2*f1^2
+*/
+float64 ya, yb, yc, d, best;
+int32 i, i0, i1, ib, n;
+n = sizeOfDim(P, 0);
+i0 = floor(flo/df);
+i1 = floor(fhi/df);
+if (i0 < 1) i0 = 1;
+if (i1 > n - 2) i1 = n - 2;
+ib = i0;
+best = P[i0];
+for (i = i0; i <= i1; i++) {
+  if (P[i] > best) { best = P[i]; ib = i; }
+}
+ya = ln(P[ib-1] + 1e-20);
+yb = ln(P[ib] + 1e-20);
+yc = ln(P[ib+1] + 1e-20);
+d = 0.0;
+if ((ya - 2.0*yb + yc) < 0.0) d = 0.5*(ya - yc)/(ya - 2.0*yb + yc);
+fpk = (ib + d)*df;
+pk = best;
+TB = 4.0*mu*Lv*Lv*fpk*fpk/1000.0;

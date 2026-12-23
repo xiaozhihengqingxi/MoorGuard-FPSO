@@ -1,0 +1,122 @@
+/* ===== FN01 MG_Sim_Engine 深水FPSO四缆系泊仿真引擎 =====
+输入端(右键公式节点边框 -> 添加输入, 名称必须完全一致, 区分大小写):
+  N(I32) fs t0 Hs Tp Uc cond(I32) sev tgt(I32) noise tc
+输入+输出同名直通端(先添加输入, 再添加同名输出):
+  ang acc Ttru : 4行 x N列 二维DBL数组(外部用"初始化数组"生成, 元素0)
+  st           : 一维DBL数组, 长度16, 初值全0, 放在采集循环移位寄存器里保持状态
+输出端: xo yo temp
+cond: 0正常 1台风松弛冲击 2腐蚀/附着退化 3倾角传感器漂移 4断丝冲击 5断缆失效
+tgt : 目标缆 0=L1艏左 1=L2艏右 2=L3艉左 3=L4艉右
+*/
+float64 dep, wsub, H0, kst, mu, Lv, Hsl, t, dt, wp, dw, wk, Sk, ak, xw, yw, aw;
+float64 Hse, slf, Fx, Fy, Kxx, Kxy, Kyy, Bx, By, det, dx, dy;
+float64 Tr, rmp, ew, Hh, s, th, Tt, f1, Av, a, tau, u1, u2, g1, g2, kb, tk, tb, rr;
+float64 ux[4];
+float64 uy[4];
+int32 i, j, q;
+
+dep = 300.0; wsub = 1.5; H0 = 1500.0; kst = 60.0; mu = 170.0; Lv = 40.0;
+Hsl = 0.25*H0;
+ux[0] = 0.7071;  uy[0] = 0.7071;
+ux[1] = 0.7071;  uy[1] = -0.7071;
+ux[2] = -0.7071; uy[2] = 0.7071;
+ux[3] = -0.7071; uy[3] = -0.7071;
+dt = 1.0/fs;
+wp = 2.0*pi/Tp;
+dw = 1.4*wp/7.0;
+Tr = 1.0;
+if (cond == 1) Tr = 20.0;
+if (cond == 2) Tr = 30.0;
+if (cond == 3) Tr = 40.0;
+if (cond == 5) Tr = 3.0;
+dx = 0.0; dy = 0.0;
+
+for (j = 0; j < N; j++) {
+  t = t0 + j*dt;
+  /* 工况渐变系数: 切换时刻tc后由0升到1 */
+  rmp = (t - tc)/Tr;
+  if (rmp < 0.0) rmp = 0.0;
+  if (rmp > 1.0) rmp = 1.0;
+  if (cond == 0) rmp = 0.0;
+  Hse = Hs;
+  if (cond == 1) Hse = Hs + 8.0*sev*rmp;
+
+  /* PM/JONSWAP谱离散为8个分量 -> 一阶波频运动 */
+  xw = 0.0; yw = 0.0; aw = 0.0;
+  for (q = 0; q < 8; q++) {
+    wk = 0.6*wp + q*dw;
+    Sk = 0.3125*Hse*Hse*pow(wp, 4.0)*pow(wk, -5.0)*exp(-1.25*pow(wp/wk, 4.0));
+    ak = sqrt(2.0*Sk*dw);
+    xw = xw + ak*sin(wk*t + 2.39996*q + 0.5);
+    yw = yw + 0.35*ak*sin(wk*t + 4.0799*q + 1.3);
+    aw = aw - ak*wk*wk*sin(wk*t + 2.39996*q + 0.5);
+  }
+
+  /* 环境力(风+流+二阶慢漂), 与系泊刚度矩阵求平衡位置 */
+  slf = 0.15*Hse*Hse*sin(2.0*pi*t/110.0 + 1.1);
+  Fx = -2.0*kst*(0.5*Hse + 6.0*Uc*Uc + slf);
+  Fy = -0.2*kst*Hse*sin(2.0*pi*t/170.0);
+  Kxx = 0.0; Kxy = 0.0; Kyy = 0.0; Bx = Fx; By = Fy;
+  for (i = 0; i < 4; i++) {
+    ew = 1.0;
+    if (cond == 5 && i == tgt) ew = 1.0 - rmp;
+    Kxx = Kxx + ew*kst*ux[i]*ux[i];
+    Kxy = Kxy + ew*kst*ux[i]*uy[i];
+    Kyy = Kyy + ew*kst*uy[i]*uy[i];
+    Bx = Bx + ew*H0*ux[i];
+    By = By + ew*H0*uy[i];
+  }
+  det = Kxx*Kyy - Kxy*Kxy;
+  dx = (Kyy*Bx - Kxy*By)/det - xw;
+  dy = (Kxx*By - Kxy*Bx)/det + yw;
+
+  for (i = 0; i < 4; i++) {
+    ew = 1.0;
+    if (cond == 5 && i == tgt) ew = 1.0 - rmp;
+    /* 水平张力 = 预张力 - 刚度 x 缆向位移 */
+    Hh = H0 - kst*(dx*ux[i] + dy*uy[i]);
+    if (Hh < Hsl) {
+      Hh = Hsl;
+      st[i] = 1.0;
+    } else {
+      if (st[i] > 0.5) { st[i] = 0.0; st[4+i] = t; }
+    }
+    /* 松弛后重新张紧 -> Snap冲击过冲 */
+    tau = t - st[4+i];
+    if (st[4+i] > 0.0 && tau < 3.0) Hh = Hh + 0.5*H0*exp(-tau/0.4);
+    Hh = ew*Hh;
+    /* 悬链线: 悬垂段长度、导缆孔倾角(与水平面夹角)、顶端张力 */
+    s = sqrt(dep*dep + 2.0*dep*Hh/wsub);
+    th = atan2(wsub*s, Hh)*180.0/pi;
+    Tt = Hh + wsub*dep;
+    Ttru[i][j] = Tt;
+    u1 = rand();
+    if (u1 < 1e-9) u1 = 1e-9;
+    u2 = rand();
+    g1 = sqrt(-2.0*ln(u1))*cos(2.0*pi*u2);
+    g2 = sqrt(-2.0*ln(u1))*sin(2.0*pi*u2);
+    if (cond == 3 && i == tgt) th = th + 5.0*sev*rmp;
+    ang[i][j] = th + 0.1*noise*g1;
+    /* 张紧弦基频 f1 = sqrt(T/mu)/(2L), 腐蚀/附着使频率下降 */
+    f1 = sqrt(Tt*1000.0/mu)/(2.0*Lv);
+    if (cond == 2 && i == tgt) f1 = f1*(1.0 - 0.2*sev*rmp);
+    st[8+i] = st[8+i] + 2.0*pi*f1*dt;
+    if (st[8+i] > 6283.1853) st[8+i] = st[8+i] - 6283.1853;
+    Av = (0.25 + 0.6*Uc)*(1.0 + 0.3*sin(2.0*pi*t/17.0 + i))*(0.3 + 0.7*ew);
+    a = Av*sin(st[8+i]) + 0.25*Av*sin(2.0*st[8+i] + 0.7) + 0.3*aw*ux[i] + 0.3*noise*g2;
+    if (st[4+i] > 0.0 && tau < 1.0) a = a + 10.0*exp(-tau/0.08)*sin(2.0*pi*18.0*tau);
+    /* 断丝: 伪随机时刻的高频衰减冲击 */
+    if (cond == 4 && i == tgt) {
+      kb = floor(t/3.0);
+      rr = sin(kb*12.9898)*43758.5453;
+      rr = rr - floor(rr);
+      tk = 3.0*kb + 2.4*rr;
+      tb = t - tk;
+      if (tb >= 0.0 && tb < 0.6 && tk > tc) a = a + 6.0*sev*(0.6 + 0.4*rr)*exp(-tb/0.05)*sin(2.0*pi*23.0*tb);
+    }
+    acc[i][j] = a;
+  }
+}
+xo = dx;
+yo = dy;
+temp = 18.0 + 1.5*sin(2.0*pi*t0/600.0);

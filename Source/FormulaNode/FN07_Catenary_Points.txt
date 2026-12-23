@@ -1,0 +1,44 @@
+/* ===== FN07 MG_Catenary_Curve 悬链线侧视图离散点坐标(供 2D Picture 绘图) =====
+输入端:
+  Hh   (DBL, 水平张力 kN, 可用 max(0.0, TA - 450.0) 近似)
+  xo   (DBL, 平台纵荡偏移 m)
+  dep  (DBL, 水深 m, 默认 300)
+  wsub (DBL, 水中单位长重量 kN/m, 默认 1.5)
+  NP   (I32, 曲线离散点数, 推荐 30)
+  side (DBL, 缆方向: +1.0 表示向右锚固/艏缆, -1.0 表示向左锚固/艉缆)
+  px0  (DBL, 导缆孔在2D画布上的像素X基准)
+  py0  (DBL, 导缆孔在2D画布上的像素Y, 向下为正)
+  sx   (DBL, X方向像素比例 px/m, 如 0.35)
+  sy   (DBL, Y方向像素比例 px/m, 如 0.85)
+直通端:
+  px py (一维DBL数组, 长度 NP, 外部用初始化数组生成) -> 输出像素坐标, 直接转I32捆成点数组交给"绘制多点连线.vi"
+说明:
+  标准悬链线参数 a = Hh / wsub; 当断缆(Hh < 50)时绘成竖直下垂的断缆形态。
+*/
+float64 a, xmax, s, x, y, frac;
+int32 k;
+
+if (Hh < 50.0) {
+  /* 断缆状态: 近乎竖直下垂 */
+  for (k = 0; k < NP; k++) {
+    frac = (k * 1.0) / (NP - 1.0);
+    x = xo + side * 8.0 * sin(pi * frac);
+    y = dep * frac;
+    px[k] = px0 + x * sx;
+    py[k] = py0 + y * sy;
+  }
+} else {
+  a = Hh / wsub;
+  /* 导缆孔到触底点的水平投影 xmax = a * acosh(1 + dep/a) = a * ln(1 + dep/a + sqrt((1+dep/a)^2 - 1)) */
+  s = 1.0 + dep / a;
+  xmax = a * ln(s + sqrt(s * s - 1.0));
+  for (k = 0; k < NP; k++) {
+    /* frac=0 对应导缆孔(水深0), frac=1 对应触底点(水深dep) */
+    frac = (k * 1.0) / (NP - 1.0);
+    x = xmax * (1.0 - frac);
+    /* y_from_seabed = a * (cosh(x/a) - 1), 转成从导缆孔向下的深度 */
+    y = dep - a * (0.5 * (exp(x / a) + exp(-x / a)) - 1.0);
+    px[k] = px0 + (xo + side * (xmax - x)) * sx;
+    py[k] = py0 + y * sy;
+  }
+}

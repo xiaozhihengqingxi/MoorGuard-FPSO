@@ -1,0 +1,20 @@
+/* ===== FN02 MG_Tension_FromAngle 悬链线倾角法张力反演 =====
+原理: tan(th) = w*s/H, s = sqrt(h^2 + 2hH/w)  =>  H = w*h*(1+sec th)/tan^2 th,  T = H + w*h
+输入端: ang (4 x N 二维DBL, 单位度)
+直通端: TA  (4 x N 二维DBL, 初值0)  -> 顶端张力 kN
+*/
+float64 dep, wsub, th, tn, sc, Hh;
+int32 i, j, n;
+dep = 300.0; wsub = 1.5;
+n = sizeOfDim(ang, 1);
+for (i = 0; i < 4; i++) {
+  for (j = 0; j < n; j++) {
+    th = ang[i][j]*pi/180.0;
+    if (th > 1.5533) th = 1.5533;
+    if (th < 0.05) th = 0.05;
+    tn = tan(th);
+    sc = 1.0/cos(th);
+    Hh = wsub*dep*(1.0 + sc)/(tn*tn);
+    TA[i][j] = Hh + wsub*dep;
+  }
+}

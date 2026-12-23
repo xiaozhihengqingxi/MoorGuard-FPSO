@@ -1,0 +1,71 @@
+/* ===== FN05 MG_Rainflow_Miner 雨流计数 + T-N曲线 + Miner疲劳累积 =====
+输入端: x (一维DBL 张力时程 kN, 长度<=4096), gate (门槛 kN, 滤除噪声小循环),
+        A (缆截面积 m^2), aD (T-N曲线截距), mexp (T-N曲线斜率), binw (直方图组距 kN)
+直通端: rng cnt (一维DBL, 长度=x长度, 初值0)  hist (一维DBL, 长度20, 初值0)
+输出端: nc (循环数), D (本段损伤增量), Smax (最大应力幅 MPa)
+算法: 峰谷提取(带门槛) -> ASTM E1049 三点雨流法 -> 残余序列按半循环计
+      N = aD * S^(-m), D = sum(n_i / N_i)  (DNV-OS-E301 无档锚链 aD=6.0e10, m=3)
+*/
+float64 r[4200];
+float64 sk[4200];
+float64 X, Y, d, dir, S, Dd, Sm;
+int32 n, i, nr, sp, go, b, nb, ic;
+n = sizeOfDim(x, 0);
+if (n > 4096) n = 4096;
+nb = sizeOfDim(hist, 0);
+nr = 0; ic = 0; Dd = 0.0; Sm = 0.0; dir = 0.0;
+
+/* 1) 峰谷提取 */
+if (n > 0) { r[0] = x[0]; nr = 1; }
+for (i = 1; i < n; i++) {
+  d = x[i] - r[nr-1];
+  if (nr == 1) {
+    if (abs(d) > gate) { r[1] = x[i]; nr = 2; dir = d; }
+  } else {
+    if (d*dir > 0.0) {
+      r[nr-1] = x[i];
+    } else {
+      if (abs(d) > gate) { r[nr] = x[i]; nr = nr + 1; dir = d; }
+    }
+  }
+}
+
+/* 2) 三点雨流计数 */
+sp = 0;
+for (i = 0; i < nr; i++) {
+  sk[sp] = r[i];
+  sp = sp + 1;
+  go = 1;
+  while (sp >= 3 && go == 1) {
+    X = abs(sk[sp-1] - sk[sp-2]);
+    Y = abs(sk[sp-2] - sk[sp-3]);
+    if (X >= Y) {
+      if (sp == 3) {
+        rng[ic] = Y; cnt[ic] = 0.5; ic = ic + 1;
+        sk[0] = sk[1]; sk[1] = sk[2]; sp = 2;
+      } else {
+        rng[ic] = Y; cnt[ic] = 1.0; ic = ic + 1;
+        sk[sp-3] = sk[sp-1]; sp = sp - 2;
+      }
+    } else {
+      go = 0;
+    }
+  }
+}
+for (i = 0; i < sp - 1; i++) {
+  rng[ic] = abs(sk[i+1] - sk[i]); cnt[ic] = 0.5; ic = ic + 1;
+}
+
+/* 3) Miner线性累积损伤 + 幅值直方图 */
+for (i = 0; i < nb; i++) hist[i] = 0.0;
+for (i = 0; i < ic; i++) {
+  S = rng[i]*1000.0/A/1.0e6;
+  if (S > Sm) Sm = S;
+  Dd = Dd + cnt[i]*pow(S, mexp)/aD;
+  b = floor(rng[i]/binw);
+  if (b > nb - 1) b = nb - 1;
+  hist[b] = hist[b] + cnt[i];
+}
+nc = ic;
+D = Dd;
+Smax = Sm;

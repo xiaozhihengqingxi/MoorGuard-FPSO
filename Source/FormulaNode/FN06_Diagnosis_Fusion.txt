@@ -1,0 +1,50 @@
+/* ===== FN06 MG_Diagnosis_Fusion 四维特征融合损伤诊断 =====
+输入端(一维DBL, 长度4, 对应L1~L4):
+  TA  TB   : 当前窗口 倾角法张力均值 / 频率法张力 (kN)
+  TA0 TB0  : 基线标定值 (未标定时全0, 则跳过一致性判据)
+  Kt       : 高通加速度峭度
+  Tmin Tmax: 窗口内 倾角法张力 最小/最大值 (kN)
+  angm     : 最近1s 平均导缆孔倾角 (度)
+标量输入: MBL (最小破断载荷 kN), T0 (额定顶端张力 kN), Kth (峭度阈值), rth (一致性偏差阈值)
+直通端: code HI (一维DBL, 长度4, 初值0)
+输出端: HIall (综合健康指数 0~100), worst (最差缆号1~4, 0=全部健康)
+诊断码: 0健康 1倾角传感器漂移 2刚度/质量退化 3断丝冲击 4松弛/Snap冲击 5张力超限 6断缆失效
+判据优先级(后者覆盖前者): 一致性残差 < 张力超限 < 峭度冲击 < 松弛 < 断缆
+*/
+float64 dA, dB, dev, u, mn, sm;
+int32 i, wi;
+mn = 101.0; sm = 0.0; wi = 0;
+for (i = 0; i < 4; i++) {
+  code[i] = 0;
+  dA = 0.0; dB = 0.0; dev = 0.0;
+  if (TA0[i] > 1.0 && TB0[i] > 1.0) {
+    dA = TA[i]/TA0[i] - 1.0;
+    dB = TB[i]/TB0[i] - 1.0;
+    dev = abs(dA - dB);
+  }
+  u = Tmax[i]/MBL;
+  HI[i] = 100.0 - 60.0*max(0.0, u - 0.2);
+  /* 判据1: 两种独立张力估计的物理一致性 */
+  if (dev > rth) {
+    if (abs(dB) > abs(dA)) {
+      code[i] = 2;
+      HI[i] = min(85.0, max(40.0, 100.0 - 150.0*dev));
+    } else {
+      code[i] = 1;
+      HI[i] = 80.0;
+    }
+  }
+  /* 判据2: ULS 张力超限 (DNV 完整工况安全系数1.67) */
+  if (Tmax[i] > MBL/1.67) { code[i] = 5; HI[i] = 30.0; }
+  /* 判据3: 高频冲击峭度 */
+  if (Kt[i] > Kth) { code[i] = 3; HI[i] = 50.0; }
+  /* 判据4: 松弛 (张力跌破额定值一半) */
+  if (Tmin[i] < 0.5*T0) { code[i] = 4; HI[i] = 40.0; }
+  /* 判据5: 断缆 (导缆孔处缆绳接近竖直悬垂) */
+  if (angm[i] > 85.0) { code[i] = 6; HI[i] = 0.0; }
+  if (HI[i] < mn) { mn = HI[i]; wi = i + 1; }
+  sm = sm + HI[i];
+}
+HIall = 0.6*mn + 0.4*sm/4.0;
+worst = 0;
+if (mn < 90.0) worst = wi;
